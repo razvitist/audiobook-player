@@ -162,6 +162,10 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         st.setPlaying(false);
         return;
       }
+      // Browsers pause the element before firing `ended`, so onPause may
+      // already have cleared isPlaying. Carry playback intent into the next
+      // track's load; nextTrack clears it again at the end of the book.
+      st.setPlaying(true);
       st.nextTrack();
     };
 
