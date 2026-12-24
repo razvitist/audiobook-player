@@ -1,37 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import test from "node:test";
-import vm from "node:vm";
-import ts from "typescript";
-
-const require = createRequire(import.meta.url);
-
-function evaluate(path, overrides) {
-  const source = readFileSync(new URL(path, import.meta.url), "utf8");
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  });
-  const exports = {};
-  vm.runInNewContext(outputText, {
-    exports,
-    require: (name) => overrides[name] ?? require(name),
-    URL, performance, navigator: {},
-    window: new EventTarget(), document: new EventTarget(),
-  });
-  return exports;
-}
+import { createLibrary, evaluate } from "./helpers.mjs";
 
 async function setup({ finalTrack = false, sleep = false } = {}) {
   // Use the real store actions; only browser storage and React hooks are stubbed.
   const db = { getBlob: async () => new Blob(["audio"]) };
-  const { useLibrary, currentBook } = evaluate("../src/store/useLibrary.ts", {
-    "zustand/middleware": {
-      persist: (config) => config,
-      createJSONStorage: () => undefined,
-    },
-    "@/lib/import": {}, "@/lib/chapters": {}, "@/lib/db": db,
-  });
+  const { useLibrary, currentBook } = createLibrary(db);
   useLibrary.setState({
     currentBookId: "book",
     books: [{

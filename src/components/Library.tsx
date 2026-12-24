@@ -4,7 +4,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { BookCover } from "@/components/BookCover";
 import { ImportControls } from "@/components/ImportControls";
 import { bookProgress } from "@/lib/progress";
-import { formatDurationLong } from "@/lib/format";
+import { formatDurationLong, formatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export function Library() {
@@ -39,15 +39,10 @@ export function Library() {
 
           {books.map((book) => {
             const active = book.id === currentBookId;
-            const { fraction } = bookProgress(book);
-            const totalDuration = book.tracks.reduce(
-              (a, t) => a + (t.duration ?? 0),
-              0,
-            );
+            const { fraction, total } = bookProgress(book);
             const meta = [
               book.author,
               `${book.tracks.length} chapter${book.tracks.length === 1 ? "" : "s"}`,
-              totalDuration > 0 ? formatDurationLong(totalDuration) : null,
             ]
               .filter(Boolean)
               .join(" · ");
@@ -82,8 +77,13 @@ export function Library() {
                   >
                     {book.title}
                   </p>
-                  <p className="truncate text-xs text-muted-foreground" title={meta}>
-                    {meta}
+                  <p className="flex gap-2 text-xs text-muted-foreground">
+                    <span className="truncate" title={meta}>{meta}</span>
+                    {total > 0 && (
+                      <span className="ml-auto shrink-0 tabular-nums">
+                        {book.tracks.length > 1 ? formatTime(total) : formatDurationLong(total)}
+                      </span>
+                    )}
                   </p>
                   <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-secondary">
                     <div

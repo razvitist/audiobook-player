@@ -5,7 +5,7 @@ export interface Track {
   fileName: string;
   mimeType: string;
   size: number;
-  /** Duration in seconds; filled in lazily once the audio metadata loads. */
+  /** Duration in seconds; measured in the background or during playback. */
   duration?: number;
 }
 

@@ -34,6 +34,7 @@ import { BookCover } from "@/components/BookCover";
 import { ChapterList } from "@/components/ChapterList";
 import { SeekBar } from "@/components/SeekBar";
 import { formatTime } from "@/lib/format";
+import { bookProgress } from "@/lib/progress";
 import { currentChapterIndex } from "@/lib/chapters";
 
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -54,6 +55,7 @@ export function Player() {
   const hasAudio = book.tracks.length > 0;
   const atStart = chapterIdx <= 0;
   const atEnd = chapterIdx >= book.chapters.length - 1;
+  const progress = bookProgress(book, currentTime);
 
   return (
     <div className="flex h-full flex-col gap-5 p-5 sm:p-8">
@@ -90,6 +92,11 @@ export function Player() {
         <SeekBar value={currentTime} max={duration} onSeek={seekTo} disabled={!hasAudio} />
         <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
           <span>{formatTime(currentTime)}</span>
+          {book.tracks.length > 1 && (
+            <span>
+              Book {progress.total ? `${formatTime(progress.elapsed)} / ${formatTime(progress.total)}` : "—"}
+            </span>
+          )}
           <span>-{formatTime(Math.max(0, (duration || 0) - currentTime))}</span>
         </div>
       </div>

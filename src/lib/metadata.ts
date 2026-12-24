@@ -1,3 +1,4 @@
+import { isDuration } from "@/lib/progress";
 import { parseBlob, type IAudioMetadata, type IChapter } from "music-metadata";
 import type { EmbeddedChapter } from "@/lib/mp4Chapters";
 
@@ -60,4 +61,32 @@ export async function readTags(file: File): Promise<TrackTags | null> {
     cover,
     chapters: chapters?.length ? chapters : undefined,
   };
+}
+
+/** Inspect a stored file without loading it into the playback element. */
+export async function readDuration(blob: Blob): Promise<number | undefined> {
+  try {
+    const { format } = await parseBlob(blob, { duration: true, skipCovers: true });
+    if (isDuration(format.duration)) return format.duration;
+  } catch {
+    // The browser may still support a file the tag parser cannot read.
+  }
+
+  return new Promise((resolve) => {
+    const audio = new Audio();
+    const url = URL.createObjectURL(blob);
+    const finish = () => {
+      const duration = audio.duration;
+      clearTimeout(timeout);
+      audio.onloadedmetadata = audio.onerror = null;
+      audio.removeAttribute("src");
+      audio.load();
+      URL.revokeObjectURL(url);
+      resolve(isDuration(duration) ? duration : undefined);
+    };
+    const timeout = setTimeout(finish, 10000);
+    audio.preload = "metadata";
+    audio.onloadedmetadata = audio.onerror = finish;
+    audio.src = url;
+  });
 }

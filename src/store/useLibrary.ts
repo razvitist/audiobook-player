@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { Book } from "@/types";
 import { parseImport } from "@/lib/import";
+import { readDuration } from "@/lib/metadata";
+import { isDuration } from "@/lib/progress";
 import { buildChapters } from "@/lib/chapters";
 import { putBlob, getBlob, deleteBlob } from "@/lib/db";
 
@@ -87,6 +89,7 @@ export const useLibrary = create<LibraryState>()(
         if (!get().currentBookId && newBooks[0]) {
           set({ currentBookId: newBooks[0].id });
         }
+        void fillMissingDurations(newBooks);
         return newBooks.length;
       },
 
@@ -133,6 +136,7 @@ export const useLibrary = create<LibraryState>()(
             ),
           }));
         }
+        await fillMissingDurations(get().books);
       },
 
       setTrackIndex: (index) => {
@@ -184,13 +188,15 @@ export const useLibrary = create<LibraryState>()(
       setPendingSeek: (seconds) => set({ pendingSeek: seconds }),
 
       setTrackDuration: (trackId, d) => {
+        if (!isDuration(d)) return;
         set((s) => ({
-          books: s.books.map((b) => ({
-            ...b,
-            tracks: b.tracks.map((t) =>
-              t.id === trackId && !t.duration ? { ...t, duration: d } : t,
-            ),
-          })),
+          books: s.books.map((b) => {
+            const index = b.tracks.findIndex((t) => t.id === trackId);
+            if (index < 0 || isDuration(b.tracks[index].duration)) return b;
+            const tracks = b.tracks.slice();
+            tracks[index] = { ...tracks[index], duration: d };
+            return { ...b, tracks };
+          }),
         }));
       },
 
@@ -219,6 +225,31 @@ export const useLibrary = create<LibraryState>()(
     },
   ),
 );
+
+// Scan one file at a time so large folders don't load every blob at once.
+// Hydration can run twice in StrictMode, or overlap a fresh import.
+const scanning = new Set<string>();
+async function fillMissingDurations(books: Book[]) {
+  for (const book of books) {
+    if (book.tracks.length < 2 || scanning.has(book.id)) continue;
+    scanning.add(book.id);
+    try {
+      for (const track of book.tracks) {
+        if (isDuration(track.duration)) continue;
+        if (!useLibrary.getState().books.some((b) => b.id === book.id)) break;
+        try {
+          const blob = await getBlob(track.id);
+          const duration = blob && await readDuration(blob);
+          if (isDuration(duration)) useLibrary.getState().setTrackDuration(track.id, duration);
+        } catch {
+          // A missing or unreadable file shouldn't prevent scanning later files.
+        }
+      }
+    } finally {
+      scanning.delete(book.id);
+    }
+  }
+}
 
 function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
