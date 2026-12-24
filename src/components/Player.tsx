@@ -43,6 +43,7 @@ const SLEEP_OPTIONS = [5, 10, 15, 30, 45, 60];
 export function Player() {
   const book = useCurrentBook();
   const isPlaying = useLibrary((s) => s.isPlaying);
+  const playbackError = useLibrary((s) => s.playbackError);
   const isBuffering = useLibrary((s) => s.isBuffering);
   const currentTime = useLibrary((s) => s.currentTime);
   const duration = useLibrary((s) => s.duration);
@@ -52,8 +53,8 @@ export function Player() {
 
   const chapterIdx = currentChapterIndex(book, book.currentTrackIndex, currentTime);
   const chapter = book.chapters[chapterIdx];
-  const hasAudio = book.tracks.length > 0;
-  const atStart = chapterIdx <= 0;
+  const hasAudio = book.tracks.length > 0 && !playbackError;
+  const atStart = chapterIdx <= 0 && currentTime <= 2;
   const atEnd = chapterIdx >= book.chapters.length - 1;
   const progress = bookProgress(book, currentTime);
 
@@ -89,7 +90,8 @@ export function Player() {
 
       {/* Progress */}
       <div className="space-y-1">
-        <SeekBar value={currentTime} max={duration} onSeek={seekTo} disabled={!hasAudio} />
+        {playbackError && <p role="alert" className="text-sm text-destructive">{playbackError}</p>}
+        <SeekBar value={currentTime} max={duration} onSeek={seekTo} disabled={!hasAudio || !duration} />
         <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
           <span>{formatTime(currentTime)}</span>
           {book.tracks.length > 1 && (
@@ -112,6 +114,7 @@ export function Player() {
         </IconBtn>
         <Button
           size="icon"
+          disabled={!hasAudio}
           onClick={togglePlay}
           className="h-16 w-16 rounded-full shadow-lg"
           aria-label={isPlaying ? "Pause" : "Play"}

@@ -14,7 +14,7 @@ export function evaluate(path, overrides = {}) {
   vm.runInNewContext(outputText, {
     exports,
     require: (name) => overrides[name] ?? require(name),
-    URL, performance, navigator: {},
+    URL, AbortController, performance, navigator: {},
     window: new EventTarget(), document: new EventTarget(),
   });
   return exports;

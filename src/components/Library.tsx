@@ -40,9 +40,10 @@ export function Library() {
           {books.map((book) => {
             const active = book.id === currentBookId;
             const { fraction, total } = bookProgress(book);
+            const chapterCount = book.chapters?.length || book.tracks.length;
             const meta = [
               book.author,
-              `${book.tracks.length} chapter${book.tracks.length === 1 ? "" : "s"}`,
+              `${chapterCount} chapter${chapterCount === 1 ? "" : "s"}`,
             ]
               .filter(Boolean)
               .join(" · ");
@@ -54,7 +55,9 @@ export function Library() {
                 tabIndex={0}
                 onClick={() => openBook(book.id)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
+                  if (e.target !== e.currentTarget) return;
+                  // Space on the selected book remains the play/pause shortcut.
+                  if (e.key === "Enter" || (e.key === " " && !active)) {
                     e.preventDefault();
                     openBook(book.id);
                   }

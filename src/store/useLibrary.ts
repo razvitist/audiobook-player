@@ -23,8 +23,7 @@ interface LibraryState {
   duration: number;
   sleepTimerEndsAt: number | null;
   sleepAtChapterEnd: boolean;
-  /** Seek target to apply right after the next track finishes loading. */
-  pendingSeek: number | null;
+  playbackError: string | null;
 
   // Import / library management.
   importFiles: (files: FileList | File[]) => Promise<number>;
@@ -33,7 +32,7 @@ interface LibraryState {
   hydrate: () => Promise<void>;
 
   // Navigation within the current book.
-  setTrackIndex: (index: number) => void;
+  setTrackIndex: (index: number, start?: number) => void;
   nextTrack: () => void;
   prevTrack: () => void;
 
@@ -49,7 +48,7 @@ interface LibraryState {
   setCurrentTime: (t: number) => void;
   setDuration: (d: number) => void;
   setTrackDuration: (trackId: string, d: number) => void;
-  setPendingSeek: (seconds: number | null) => void;
+  setPlaybackError: (message: string | null) => void;
 
   // Sleep timer.
   setSleepTimer: (minutesFromNow: number | null) => void;
@@ -70,7 +69,7 @@ export const useLibrary = create<LibraryState>()(
       duration: 0,
       sleepTimerEndsAt: null,
       sleepAtChapterEnd: false,
-      pendingSeek: null,
+      playbackError: null,
 
       importFiles: async (files) => {
         const parsed = await parseImport(files);
@@ -87,7 +86,7 @@ export const useLibrary = create<LibraryState>()(
         set((s) => ({ books: [...newBooks, ...s.books] }));
         // Auto-open the first freshly imported book if nothing is playing.
         if (!get().currentBookId && newBooks[0]) {
-          set({ currentBookId: newBooks[0].id });
+          get().openBook(newBooks[0].id);
         }
         void fillMissingDurations(newBooks);
         return newBooks.length;
@@ -108,11 +107,14 @@ export const useLibrary = create<LibraryState>()(
       },
 
       openBook: (bookId) => {
-        if (get().currentBookId === bookId) return;
-        set({ currentBookId: bookId, currentTime: 0, duration: 0, pendingSeek: null });
+        const book = get().books.find((b) => b.id === bookId);
+        if (!book || get().currentBookId === bookId) return;
+        set({ currentBookId: bookId, ...resumeTime(book), playbackError: null });
       },
 
       hydrate: async () => {
+        const active = currentBook(get());
+        if (active) set(resumeTime(active));
         // 1) Backfill chapters for books persisted before chapter support.
         set((s) => ({
           books: s.books.map((b) =>
@@ -139,15 +141,21 @@ export const useLibrary = create<LibraryState>()(
         await fillMissingDurations(get().books);
       },
 
-      setTrackIndex: (index) => {
+      // Explicit chapter changes and automatic advances start at the chapter
+      // boundary. Only opening a book should resume a previously visited file.
+      setTrackIndex: (index, start = 0) => {
+        const book = currentBook(get());
+        const track = book?.tracks[index];
+        if (!book || !track || index === book.currentTrackIndex) return;
         set((s) => ({
           books: s.books.map((b) =>
-            b.id === s.currentBookId
-              ? { ...b, currentTrackIndex: clamp(index, 0, b.tracks.length - 1) }
+            b.id === book.id
+              ? { ...b, currentTrackIndex: index, positions: { ...b.positions, [track.id]: start } }
               : b,
           ),
-          currentTime: 0,
-          duration: 0,
+          currentTime: start,
+          duration: track.duration ?? 0,
+          playbackError: null,
         }));
       },
 
@@ -168,9 +176,14 @@ export const useLibrary = create<LibraryState>()(
       },
 
       savePosition: (trackId, seconds) => {
+        if (!Number.isFinite(seconds) || seconds < 0) return;
+        // Cleanup may run after a different book is selected. Always write
+        // to the owner of the outgoing file, never to the new selection.
+        const owner = get().books.find((b) => b.tracks.some((t) => t.id === trackId));
+        if (!owner || owner.positions[trackId] === seconds) return;
         set((s) => ({
           books: s.books.map((b) =>
-            b.id === s.currentBookId
+            b.id === owner.id
               ? { ...b, positions: { ...b.positions, [trackId]: seconds } }
               : b,
           ),
@@ -185,7 +198,7 @@ export const useLibrary = create<LibraryState>()(
       setBuffering: (buffering) => set({ isBuffering: buffering }),
       setCurrentTime: (t) => set({ currentTime: t }),
       setDuration: (d) => set({ duration: d }),
-      setPendingSeek: (seconds) => set({ pendingSeek: seconds }),
+      setPlaybackError: (message) => set({ playbackError: message }),
 
       setTrackDuration: (trackId, d) => {
         if (!isDuration(d)) return;
@@ -249,6 +262,11 @@ async function fillMissingDurations(books: Book[]) {
       scanning.delete(book.id);
     }
   }
+}
+
+function resumeTime(book: Book) {
+  const track = book.tracks[book.currentTrackIndex];
+  return { currentTime: book.positions[track.id] ?? 0, duration: track.duration ?? 0 };
 }
 
 function clamp(n: number, min: number, max: number) {

@@ -8,12 +8,15 @@ export function useKeyboardShortcuts() {
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
+          target.isContentEditable ||
+          target.closest('[role="menu"]') ||
+          (e.key.startsWith("Arrow") && target.closest('[role="slider"]')))
       ) {
         return;
       }

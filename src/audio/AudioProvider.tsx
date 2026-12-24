@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useLibrary, currentBook } from "@/store/useLibrary";
+import { isDuration } from "@/lib/progress";
 import { getBlob } from "@/lib/db";
 import { currentChapterIndex } from "@/lib/chapters";
 import { useWakeLock } from "@/hooks/useWakeLock";
@@ -28,6 +29,16 @@ export function useAudio(): AudioController {
   return ctx;
 }
 
+function playAudio(audio: HTMLAudioElement) {
+  const src = audio.src;
+  void audio.play().catch(() => {
+    if (audio.src !== src || !audio.paused) return;
+    const st = useLibrary.getState();
+    st.setPlaying(false);
+    st.setBuffering(false);
+  });
+}
+
 export function AudioProvider({ children }: { children: React.ReactNode }) {
   const audioRef = React.useRef<HTMLAudioElement>(null);
 
@@ -46,60 +57,130 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
   const isPlaying = useLibrary((s) => s.isPlaying);
   useWakeLock(isPlaying);
 
-  // --- Load the active track's blob and wire it into the single <audio>. ---
+  // Each source owns its listeners and its last save. In particular, load()
+  // can emit timeupdate at zero before the new resume position is applied.
   React.useEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || !activeTrackId) return;
 
-    if (!activeTrackId) {
-      audio.removeAttribute("src");
-      audio.load();
-      useLibrary.getState().setBuffering(false);
-      return;
-    }
-
-    let cancelled = false;
-    let objectUrl: string | null = null;
-
-    (async () => {
-      const blob = await getBlob(activeTrackId);
-      if (cancelled || !audio) return;
-
-      const state = useLibrary.getState();
-      const book = currentBook(state);
-      const saved = book?.positions[activeTrackId] ?? 0;
-      const wantPlay = state.isPlaying;
-
-      if (!blob) {
-        // The stored audio is gone (e.g. site data was cleared).
-        state.setBuffering(false);
+    const controller = new AbortController();
+    const { signal } = controller;
+    let objectUrl: string | undefined;
+    let loaded = false;
+    let lastSave = 0;
+    const selected = () => {
+      const book = currentBook(useLibrary.getState());
+      return !signal.aborted && book?.tracks[book.currentTrackIndex]?.id === activeTrackId;
+    };
+    const save = () => {
+      if (!loaded) return;
+      useLibrary.getState().savePosition(activeTrackId, audio.currentTime);
+      lastSave = performance.now();
+    };
+    const fail = () => {
+      if (!selected()) return;
+      const st = useLibrary.getState();
+      st.setPlaying(false);
+      st.setBuffering(false);
+      st.setPlaybackError("This audio file is missing or can’t be played. Try importing it again.");
+    };
+    const onDuration = () => {
+      if (!selected() || !isDuration(audio.duration)) return;
+      const st = useLibrary.getState();
+      st.setDuration(audio.duration);
+      st.setTrackDuration(activeTrackId, audio.duration);
+    };
+    const onLoaded = () => {
+      if (!selected()) return;
+      const st = useLibrary.getState();
+      const saved = currentBook(st)?.positions[activeTrackId] ?? 0;
+      if (saved > 0) audio.currentTime = Math.min(saved, audio.duration || Infinity);
+      audio.playbackRate = st.playbackRate;
+      loaded = true;
+      st.setCurrentTime(audio.currentTime);
+      onDuration();
+      st.setBuffering(false);
+      if (st.isPlaying) playAudio(audio);
+    };
+    const onTime = () => {
+      if (!loaded || !selected()) return;
+      const st = useLibrary.getState();
+      const t = audio.currentTime;
+      const book = currentBook(st);
+      if (st.sleepAtChapterEnd && book && !audio.seeking) {
+        // Check the previous playhead so a tick crossing a marker can't skip it.
+        const idx = currentChapterIndex(book, book.currentTrackIndex, st.currentTime);
+        const chapter = book.chapters[idx];
+        const next = book.chapters[idx + 1];
+        const end = chapter?.end ?? (next?.trackIndex === book.currentTrackIndex ? next.start : undefined);
+        if (end != null && t >= end && end < audio.duration) {
+          st.setSleepChapterEnd(false);
+          audio.pause();
+          audio.currentTime = end;
+        }
+      }
+      st.setCurrentTime(audio.currentTime);
+      if (performance.now() - lastSave >= 4000) save();
+    };
+    const onEnded = () => {
+      if (!loaded || !selected()) return;
+      save();
+      const st = useLibrary.getState();
+      if (st.sleepAtChapterEnd) {
+        st.setSleepChapterEnd(false);
+        st.setPlaying(false);
         return;
       }
+      // Browsers fire pause before ended. Carry playback into the next file.
+      st.setPlaying(true);
+      st.nextTrack();
+    };
+
+    const load = async () => {
+      const st = useLibrary.getState();
+      st.setBuffering(true);
+      st.setPlaybackError(null);
+      const blob = await getBlob(activeTrackId);
+      if (!selected()) return;
+      if (!blob) return fail();
       objectUrl = URL.createObjectURL(blob);
+      audio.addEventListener("loadedmetadata", onLoaded, { signal, once: true });
+      audio.addEventListener("durationchange", onDuration, { signal });
+      audio.addEventListener("timeupdate", onTime, { signal });
+      audio.addEventListener("seeked", () => {
+        if (!loaded || !selected()) return;
+        st.setCurrentTime(audio.currentTime);
+        save();
+      }, { signal });
+      audio.addEventListener("ended", onEnded, { signal });
+      audio.addEventListener("error", fail, { signal });
+      audio.addEventListener("play", () => {
+        if (loaded && selected()) st.setPlaying(true);
+      }, { signal });
+      audio.addEventListener("pause", () => {
+        if (!loaded || !selected()) return;
+        save();
+        st.setPlaying(false);
+      }, { signal });
+      audio.addEventListener("waiting", () => st.setBuffering(true), { signal });
+      audio.addEventListener("playing", () => st.setBuffering(false), { signal });
+      audio.addEventListener("canplay", () => st.setBuffering(false), { signal });
+      window.addEventListener("pagehide", save, { signal });
+      window.addEventListener("beforeunload", save, { signal });
+      document.addEventListener("visibilitychange", save, { signal });
       audio.src = objectUrl;
       audio.load();
-      state.setBuffering(true);
-
-      const onLoaded = () => {
-        if (cancelled) return;
-        const st = useLibrary.getState();
-        // A pending chapter seek wins over the saved resume position.
-        const pending = st.pendingSeek;
-        const target = pending != null ? pending : saved;
-        if (pending != null) st.setPendingSeek(null);
-        if (target > 0 && target < (audio.duration || Infinity)) {
-          audio.currentTime = target;
-        }
-        st.setDuration(audio.duration || 0);
-        st.setTrackDuration(activeTrackId, audio.duration || 0);
-        if (wantPlay) void audio.play().catch(() => {});
-      };
-      audio.addEventListener("loadedmetadata", onLoaded, { once: true });
-    })();
+    };
+    void load().catch(fail);
 
     return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      controller.abort();
+      save();
+      if (objectUrl) {
+        audio.removeAttribute("src");
+        audio.load();
+        URL.revokeObjectURL(objectUrl);
+      }
     };
   }, [activeTrackId]);
 
@@ -111,101 +192,11 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     if (audioRef.current) audioRef.current.muted = muted;
   }, [muted]);
   React.useEffect(() => {
-    if (audioRef.current) audioRef.current.playbackRate = playbackRate;
-  }, [playbackRate]);
-
-  // --- Element events -> store, plus periodic progress persistence. ---
-  React.useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    let lastSave = 0;
-
-    const onPlay = () => useLibrary.getState().setPlaying(true);
-    const onPause = () => useLibrary.getState().setPlaying(false);
-    const onWaiting = () => useLibrary.getState().setBuffering(true);
-    const onPlaying = () => useLibrary.getState().setBuffering(false);
-    const onCanPlay = () => useLibrary.getState().setBuffering(false);
-    const onError = () => useLibrary.getState().setBuffering(false);
-
-    const onTime = () => {
-      const t = audio.currentTime;
-      const st = useLibrary.getState();
-      st.setCurrentTime(t);
-
-      // Sleep timer set to "end of chapter" and the chapter boundary is known
-      // (embedded .m4b markers): stop right at the boundary.
-      if (st.sleepAtChapterEnd) {
-        const book = currentBook(st);
-        if (book) {
-          const idx = currentChapterIndex(book, book.currentTrackIndex, t);
-          const end = book.chapters[idx]?.end;
-          if (end != null && t >= end - 0.2) {
-            audio.pause();
-            st.setSleepChapterEnd(false);
-          }
-        }
-      }
-
-      const now = performance.now();
-      if (now - lastSave > 4000 && activeTrackId) {
-        lastSave = now;
-        st.savePosition(activeTrackId, t);
-      }
-    };
-    const onDuration = () =>
-      useLibrary.getState().setDuration(audio.duration || 0);
-    const onEnded = () => {
-      const st = useLibrary.getState();
-      if (activeTrackId) st.savePosition(activeTrackId, 0);
-      if (st.sleepAtChapterEnd) {
-        st.setSleepChapterEnd(false);
-        st.setPlaying(false);
-        return;
-      }
-      // Browsers pause the element before firing `ended`, so onPause may
-      // already have cleared isPlaying. Carry playback intent into the next
-      // track's load; nextTrack clears it again at the end of the book.
-      st.setPlaying(true);
-      st.nextTrack();
-    };
-
-    audio.addEventListener("play", onPlay);
-    audio.addEventListener("pause", onPause);
-    audio.addEventListener("waiting", onWaiting);
-    audio.addEventListener("playing", onPlaying);
-    audio.addEventListener("canplay", onCanPlay);
-    audio.addEventListener("error", onError);
-    audio.addEventListener("timeupdate", onTime);
-    audio.addEventListener("durationchange", onDuration);
-    audio.addEventListener("ended", onEnded);
-    return () => {
-      audio.removeEventListener("play", onPlay);
-      audio.removeEventListener("pause", onPause);
-      audio.removeEventListener("waiting", onWaiting);
-      audio.removeEventListener("playing", onPlaying);
-      audio.removeEventListener("canplay", onCanPlay);
-      audio.removeEventListener("error", onError);
-      audio.removeEventListener("timeupdate", onTime);
-      audio.removeEventListener("durationchange", onDuration);
-      audio.removeEventListener("ended", onEnded);
-    };
-  }, [activeTrackId]);
-
-  // --- Persist the exact position when leaving the page. ---
-  React.useEffect(() => {
-    const save = () => {
-      const audio = audioRef.current;
-      if (audio && activeTrackId && !audio.paused) {
-        useLibrary.getState().savePosition(activeTrackId, audio.currentTime);
-      }
-    };
-    window.addEventListener("beforeunload", save);
-    document.addEventListener("visibilitychange", save);
-    return () => {
-      window.removeEventListener("beforeunload", save);
-      document.removeEventListener("visibilitychange", save);
-    };
-  }, [activeTrackId]);
+    audio.defaultPlaybackRate = playbackRate;
+    audio.playbackRate = playbackRate;
+  }, [playbackRate]);
 
   // --- Sleep timer: pause when the deadline passes. ---
   const sleepTimerEndsAt = useLibrary((s) => s.sleepTimerEndsAt);
@@ -214,6 +205,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     const id = window.setInterval(() => {
       if (Date.now() >= sleepTimerEndsAt) {
         audioRef.current?.pause();
+        useLibrary.getState().setPlaying(false);
         useLibrary.getState().setSleepTimer(null);
       }
     }, 1000);
@@ -231,12 +223,12 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
       if (audio) {
         audio.currentTime = ch.start;
         st.setCurrentTime(ch.start);
-        if (autoplay) void audio.play().catch(() => {});
+        st.savePosition(book.tracks[ch.trackIndex].id, ch.start);
+        if (autoplay) playAudio(audio);
       }
     } else {
-      st.setPendingSeek(ch.start);
       if (autoplay) st.setPlaying(true);
-      st.setTrackIndex(ch.trackIndex);
+      st.setTrackIndex(ch.trackIndex, ch.start);
     }
   }, []);
 
@@ -294,7 +286,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
       artwork: cover ? [{ src: cover, sizes: "512x512" }] : [],
     });
     const ms = navigator.mediaSession;
-    ms.setActionHandler("play", () => audioRef.current?.play());
+    ms.setActionHandler("play", () => audioRef.current && playAudio(audioRef.current));
     ms.setActionHandler("pause", () => audioRef.current?.pause());
     ms.setActionHandler("seekbackward", () => {
       if (audioRef.current) audioRef.current.currentTime -= 15;
@@ -309,12 +301,12 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
   const controller = React.useMemo<AudioController>(
     () => ({
       audioRef,
-      play: () => void audioRef.current?.play().catch(() => {}),
+      play: () => audioRef.current && playAudio(audioRef.current),
       pause: () => audioRef.current?.pause(),
       togglePlay: () => {
         const audio = audioRef.current;
         if (!audio || !audio.src) return;
-        if (audio.paused) void audio.play().catch(() => {});
+        if (audio.paused) playAudio(audio);
         else audio.pause();
       },
       seekTo: (seconds) => {
